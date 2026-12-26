@@ -1,0 +1,760 @@
+-- [[ Rscripts Risk Notice ]]
+-- Этот скрипт не проверен rscripts.net. Будьте осторожны.
+-- [[ End Rscripts Risk Notice ]]
+
+-- ============================================================
+--  НАСТРОЙКИ — подстрой под свою игру и executor
+-- ============================================================
+local CONFIG = {
+    toggleKey      = Enum.KeyCode.F6,
+    minimizeKey    = Enum.KeyCode.RightShift,
+    enterKey       = 0x0D,
+
+    minLength      = nil,
+    maxLength      = nil,
+
+    answerDelayMin = 0.05,
+    answerDelayMax = 0.35,
+
+    rejectPatterns = { "не подходит" },
+    newRoundPatterns = {},
+    autoReset      = true,
+
+    -- Сбрасывать пул использованных слов при смене буквы
+    resetOnLetterChange = true,
+
+    -- Автоматически нажимать Enter после вставки
+    autoEnter      = true,
+
+    remoteWords    = true,
+    wordsUrl       = "https://raw.githubusercontent.com/meow67676767/roblox-word-bot/main/words.txt",
+}
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TextService = game:GetService("TextService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- Глушим старый экземпляр
+local old = playerGui:FindFirstChild("P_WordBot")
+if old then
+    local stop = old:FindFirstChild("Stop")
+    if stop and stop:IsA("BindableEvent") then
+        pcall(function() stop:Fire() end)
+    end
+    old:Destroy()
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "P_WordBot"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = playerGui
+
+local stopEvent = Instance.new("BindableEvent")
+stopEvent.Name = "Stop"
+stopEvent.Parent = gui
+
+local running = true
+local enabled = false
+local connections = {}
+local used = {}
+local lastWord
+local submitted = false
+local previousFocus = false
+local feedbackConnection
+local generation = 0
+local currentLetter
+local attemptCount = 0
+local roundRejected = 0
+
+-- ============ ВСТРОЕННЫЙ СЛОВАРЬ ============
+local words = {
+    ["А"] = {"арбуз","автобус","аптека","апельсин","автор","алмаз","арка","альбом","акула","аппарат","автомобиль","аквариум","астронавт","архитектура","администрация","астрономия"},
+    ["Б"] = {"банан","барабан","белка","береза","билет","бутылка","башня","бабочка","берег","бензин","библиотека","благодарность","безопасность","благополучие","белоснежка"},
+    ["В"] = {"вагон","варенье","ведро","велосипед","вишня","волк","вода","воробей","ветер","весна","вертолет","водопад","волшебник","впечатление","воображение","взаимопонимание"},
+    ["Г"] = {"газета","галстук","гараж","гитара","глобус","город","гора","груша","гриб","голубь","гостиница","государство","головоломка","география","грамматика"},
+    ["Д"] = {"дерево","диван","дождь","дорога","дракон","дверь","дом","доска","долина","деревня","директор","двигатель","драгоценность","достопримечательность","доброжелательность"},
+    ["Е"] = {"еда","елка","ель","ежевика","енот","единица","естество","ежедневник","единорог","единство"},
+    ["Ё"] = {"ёж","ёлка","ёрш","ёжик","ёмкость"},
+    ["Ж"] = {"жаба","жираф","журнал","живот","жук","жемчуг","житель","желание","железо","животное","живописец","журналистика"},
+    ["З"] = {"забор","завод","заяц","зебра","зеркало","зима","зонт","звезда","земля","здание","знакомство","здоровье","землетрясение","закономерность","замечательность"},
+    ["И"] = {"игра","игрушка","изба","индюк","инструмент","история","ирис","иголка","изображение","искусство","изобретение","исследование","информация","инфраструктура"},
+    ["Й"] = {"йогурт","йод","йога","йорк"},
+    ["К"] = {"карандаш","картина","книга","корабль","корова","кот","камень","колесо","кровать","кукла","календарь","компьютер","космонавт","коллекция","космический","кораблестроение"},
+    ["Л"] = {"лампа","лестница","лимон","лиса","лодка","лопата","луна","лес","лошадь","линейка","ландшафт","ласточка","любопытство","лаборатория","литература"},
+    ["М"] = {"машина","магазин","малина","медведь","молоко","мост","мяч","море","монета","морковь","мороженое","мультфильм","механизм","метеорология","машиностроение"},
+    ["Н"] = {"небо","неделя","нитка","ножницы","носок","нора","ноутбук","ночь","народ","наука","насекомое","настроение","наблюдение","необходимость","непредсказуемость"},
+    ["О"] = {"облако","обезьяна","овощ","одеяло","озеро","окно","остров","огурец","орех","осень","образование","оборудование","обстоятельство","окружающий","ответственность"},
+    ["П"] = {"пальто","пароход","петух","письмо","планета","поезд","поле","птица","подарок","помидор","путешествие","путешественник","приключение","преподаватель","предприниматель","преобразование","промышленность"},
+    ["Р"] = {"ракета","радуга","река","рисунок","робот","ромашка","рыба","ручка","роза","рюкзак","рассказ","растение","расписание","радиопередача","развлечение","реконструкция"},
+    ["С"] = {"самолет","сахар","собака","солнце","стакан","стол","сумка","сыр","снег","скворец","строительство","сокровище","спутник","сотрудничество","самостоятельность","сельскохозяйственный"},
+    ["Т"] = {"тарелка","телефон","тигр","трава","трактор","трамвай","туча","торт","тетрадь","театр","технология","термометр","транспорт","телевидение","трудолюбие"},
+    ["У"] = {"улица","улитка","утка","утро","учебник","урок","уголь","улыбка","учитель","устройство","управление","университет","удивление","усовершенствование"},
+    ["Ф"] = {"фабрика","флаг","фонарь","фонтан","фото","фрукт","футбол","фигура","ферма","фотография","фантазия","фестиваль","футболист","фундамент"},
+    ["Х"] = {"хлеб","холодильник","хомяк","хвост","халат","художник","хоккей","хижина","характер","хозяйство","храбрость","художественный"},
+    ["Ц"] = {"цветок","цирк","цифра","цыпленок","цепь","царь","цена","цемент","цитата","цивилизация","целеустремленность"},
+    ["Ч"] = {"чайник","часы","чемодан","черепаха","человек","чашка","чудо","чистота","червяк","чемпион","человечество","чрезвычайный"},
+    ["Ш"] = {"шапка","шарик","школа","шоколад","шарф","шина","шкаф","шахматы","шоссе","школьник","шестеренка","шоколадница"},
+    ["Щ"] = {"щенок","щетка","щука","щит","щавель","щепка","щедрость","щелчок"},
+    ["Ъ"] = {},
+    ["Ы"] = {},
+    ["Ь"] = {},
+    ["Э"] = {"экран","экскаватор","электричество","этаж","эхо","экзамен","экспедиция","эксперимент","электростанция","электроприбор","энциклопедия"},
+    ["Ю"] = {"юбка","юг","юла","юноша","юмор","юрист","юность","ювелир"},
+    ["Я"] = {"яблоко","ягода","язык","якорь","ящик","яйцо","январь","ястреб","ярмарка","явление","ядерный"},
+}
+
+-- ============ АЛФАВИТ И КАРТЫ РЕГИСТРА ============
+local upperLetters, lowerLetters = {}, {}
+local upper = "А Б В Г Д Е Ё Ж З И Й К Л М Н О П Р С Т У Ф Х Ц Ч Ш Щ Ъ Ы Ь Э Ю Я"
+local lower = "а б в г д е ё ж з и й к л м н о п р с т у ф х ц ч ш щ ъ ы ь э ю я"
+
+for letter in upper:gmatch("%S+") do table.insert(upperLetters, letter) end
+for letter in lower:gmatch("%S+") do table.insert(lowerLetters, letter) end
+
+local lowerToUpper, upperToLower = {}, {}
+for i = 1, #upperLetters do
+    lowerToUpper[lowerLetters[i]] = upperLetters[i]
+    upperToLower[upperLetters[i]] = lowerLetters[i]
+end
+
+local allowedChars = {}
+for _, c in ipairs(upperLetters) do allowedChars[c] = true end
+for _, c in ipairs(lowerLetters) do allowedChars[c] = true end
+allowedChars["-"] = true
+
+-- ============ ЗАГРУЗКА СЛОВАРЯ ИЗ СЕТИ ============
+local function fetchText(url)
+    if type(game.HttpGet) == "function" then
+        local ok, res = pcall(game.HttpGet, game, url)
+        if ok and type(res) == "string" and #res > 0 then return res end
+        local ok2, res2 = pcall(game.HttpGet, url)
+        if ok2 and type(res2) == "string" and #res2 > 0 then return res2 end
+    end
+    if type(HttpGet) == "function" then
+        local ok, res = pcall(HttpGet, url)
+        if ok and type(res) == "string" and #res > 0 then return res end
+    end
+    if type(syn) == "table" and type(syn.request) == "function" then
+        local ok, res = pcall(syn.request, { Url = url, Method = "GET" })
+        if ok and type(res) == "table" and type(res.Body) == "string" and #res.Body > 0 then
+            return res.Body
+        end
+    end
+    if type(request) == "function" then
+        local ok, res = pcall(request, { Url = url, Method = "GET" })
+        if ok and type(res) == "table" and type(res.Body) == "string" and #res.Body > 0 then
+            return res.Body
+        end
+    end
+    if type(http_request) == "function" then
+        local ok, res = pcall(http_request, { Url = url, Method = "GET" })
+        if ok and type(res) == "table" and type(res.Body) == "string" and #res.Body > 0 then
+            return res.Body
+        end
+    end
+    local okS, http = pcall(game.GetService, game, "HttpService")
+    if okS and http then
+        local ok, res = pcall(http.GetAsync, http, url)
+        if ok and type(res) == "string" and #res > 0 then return res end
+    end
+    return nil
+end
+
+local function parseDictionary(text)
+    local dict, seen, current = {}, {}, {}
+    local function flush()
+        if #current >= 2 then
+            local word = table.concat(current)
+            local key = lowerToUpper[current[1]]
+            if key and not seen[word] then
+                seen[word] = true
+                dict[key] = dict[key] or {}
+                table.insert(dict[key], word)
+            end
+        end
+        current = {}
+    end
+    for _, cp in utf8.codes(text) do
+        local c = utf8.char(cp)
+        if allowedChars[c] then
+            table.insert(current, upperToLower[c] or c)
+        else
+            flush()
+        end
+    end
+    flush()
+    return dict
+end
+
+-- ============ УТИЛИТЫ ============
+local function connect(signal, callback)
+    local connection = signal:Connect(callback)
+    table.insert(connections, connection)
+    return connection
+end
+
+local function make(className, parent, properties)
+    local object = Instance.new(className)
+    for key, value in pairs(properties) do object[key] = value end
+    object.Parent = parent
+    return object
+end
+
+local function button(parent, text, position, size)
+    return make("TextButton", parent, {
+        Position = position, Size = size,
+        BackgroundColor3 = Color3.fromRGB(38, 38, 38),
+        BorderSizePixel = 0, Text = text,
+        TextColor3 = Color3.fromRGB(235, 235, 235),
+        Font = Enum.Font.Gotham, TextSize = 14, TextWrapped = true,
+        AutoButtonColor = true,
+    })
+end
+
+-- ============ ГЛАВНОЕ ОКНО ============
+local main = make("Frame", gui, {
+    Position = UDim2.fromOffset(12, 75),
+    Size = UDim2.fromOffset(300, 260),
+    BackgroundColor3 = Color3.fromRGB(18, 18, 18),
+    BorderSizePixel = 0, Active = true,
+})
+
+local header = make("TextLabel", main, {
+    Size = UDim2.new(1, -84, 0, 38),
+    BackgroundColor3 = Color3.fromRGB(28, 28, 28),
+    BorderSizePixel = 0, Text = "  WORDS | БОТ",
+    TextColor3 = Color3.fromRGB(235, 235, 235),
+    Font = Enum.Font.GothamBold, TextSize = 14,
+    TextXAlignment = Enum.TextXAlignment.Left, Active = true,
+})
+
+local minimize = button(main, "—", UDim2.new(1, -84, 0, 0), UDim2.fromOffset(42, 38))
+local close = button(main, "X", UDim2.new(1, -42, 0, 0), UDim2.fromOffset(42, 38))
+local onButton = button(main, "ВКЛ", UDim2.fromOffset(12, 48), UDim2.fromOffset(132, 38))
+local offButton = button(main, "ВЫКЛ", UDim2.fromOffset(156, 48), UDim2.fromOffset(132, 38))
+local resetButton = button(main, "Сбросить слова", UDim2.fromOffset(12, 92), UDim2.new(1, -24, 0, 38))
+
+local status = make("TextLabel", main, {
+    Position = UDim2.fromOffset(12, 138),
+    Size = UDim2.new(1, -24, 0, 110),
+    BackgroundTransparency = 1,
+    Text = "Включи бота и дождись своего хода.\nF6 — вкл/выкл | RightShift — свернуть",
+    TextColor3 = Color3.fromRGB(175, 175, 175),
+    Font = Enum.Font.Gotham, TextSize = 12, TextWrapped = true,
+    TextYAlignment = Enum.TextYAlignment.Top,
+})
+
+local reopen = button(gui, "WORDS", UDim2.fromOffset(12, 75), UDim2.fromOffset(76, 40))
+reopen.Visible = false
+
+local function setVisible(value)
+    main.Visible = value
+    reopen.Visible = not value
+end
+
+-- ============ ОКНО СЛОВАРЯ ============
+local dictPanel = make("Frame", gui, {
+    Position = UDim2.new(1, -312, 0, 75),
+    Size = UDim2.fromOffset(300, 430),
+    BackgroundColor3 = Color3.fromRGB(18, 18, 18),
+    BorderSizePixel = 0, Active = true,
+})
+
+local dictHeader = make("TextLabel", dictPanel, {
+    Size = UDim2.new(1, -84, 0, 38),
+    BackgroundColor3 = Color3.fromRGB(28, 28, 28),
+    BorderSizePixel = 0, Text = "  СЛОВАРЬ",
+    TextColor3 = Color3.fromRGB(235, 235, 235),
+    Font = Enum.Font.GothamBold, TextSize = 14,
+    TextXAlignment = Enum.TextXAlignment.Left, Active = true,
+})
+
+local dictMin = button(dictPanel, "—", UDim2.new(1, -84, 0, 0), UDim2.fromOffset(42, 38))
+local dictClose = button(dictPanel, "X", UDim2.new(1, -42, 0, 0), UDim2.fromOffset(42, 38))
+
+local letterLabel = make("TextLabel", dictPanel, {
+    Position = UDim2.fromOffset(12, 44),
+    Size = UDim2.new(1, -24, 0, 24),
+    BackgroundTransparency = 1,
+    Text = "Жду твоего хода…",
+    TextColor3 = Color3.fromRGB(235, 235, 235),
+    Font = Enum.Font.GothamBold, TextSize = 14,
+    TextXAlignment = Enum.TextXAlignment.Left,
+})
+
+local dictScroll = make("ScrollingFrame", dictPanel, {
+    Position = UDim2.fromOffset(6, 72),
+    Size = UDim2.new(1, -12, 1, -78),
+    BackgroundTransparency = 1, BorderSizePixel = 0,
+    ScrollBarThickness = 4,
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    ScrollingDirection = Enum.ScrollingDirection.Y,
+})
+
+make("UIListLayout", dictScroll, {
+    SortOrder = Enum.SortOrder.LayoutOrder,
+    Padding = UDim.new(0, 2),
+})
+
+local dictReopen = button(gui, "СЛОВАРЬ", UDim2.new(1, -88, 0, 75), UDim2.fromOffset(76, 40))
+dictReopen.Visible = false
+
+local function setDictVisible(value)
+    dictPanel.Visible = value
+    dictReopen.Visible = not value
+end
+
+local function renderDict(letter)
+    local list = letter and words[letter] or nil
+
+    if not list then
+        letterLabel.Text = "Жду твоего хода…"
+    else
+        local available = 0
+        for _, w in ipairs(list) do
+            if not used[w] then available += 1 end
+        end
+        letterLabel.Text = string.format(
+            "Буква: %s • осталось %d / %d • попыток %d",
+            letter, available, #list, attemptCount
+        )
+    end
+
+    for _, child in ipairs(dictScroll:GetChildren()) do
+        if child:IsA("TextLabel") then child:Destroy() end
+    end
+    if not list then return end
+
+    -- сначала неиспользованные, потом использованные
+    local order = 1
+    for _, word in ipairs(list) do
+        if not used[word] then
+            make("TextLabel", dictScroll, {
+                Size = UDim2.new(1, -8, 0, 22),
+                BackgroundTransparency = 1, Text = word,
+                TextColor3 = Color3.fromRGB(235, 235, 235),
+                Font = Enum.Font.Gotham, TextSize = 13,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                LayoutOrder = order,
+            })
+            order += 1
+        end
+    end
+    for _, word in ipairs(list) do
+        if used[word] then
+            make("TextLabel", dictScroll, {
+                Size = UDim2.new(1, -8, 0, 22),
+                BackgroundTransparency = 1, Text = word,
+                TextColor3 = Color3.fromRGB(105, 105, 105),
+                Font = Enum.Font.Gotham, TextSize = 13,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                LayoutOrder = order,
+            })
+            order += 1
+        end
+    end
+end
+
+local function updateButtons()
+    onButton.BackgroundColor3 = enabled and Color3.fromRGB(65, 65, 65) or Color3.fromRGB(38, 38, 38)
+    offButton.BackgroundColor3 = not enabled and Color3.fromRGB(65, 65, 65) or Color3.fromRGB(38, 38, 38)
+end
+
+-- ============ ПОИСК UI ИГРЫ ============
+local function getParts()
+    local ui = playerGui:FindFirstChild("WordGameUI")
+    local canvas = ui and ui:FindFirstChild("Canvas")
+    local match = canvas and canvas:FindFirstChild("Match")
+    if not match then return end
+
+    local box = match:FindFirstChild("TypingCapture")
+    local tiles = match:FindFirstChild("WordTiles")
+    local first = tiles and tiles:FindFirstChild("Letter1")
+    local glyph = first and first:FindFirstChild("Glyph")
+    local feedback = match:FindFirstChild("Feedback")
+
+    if box and box:IsA("TextBox")
+        and glyph and glyph:IsA("TextLabel") then
+        return box, glyph, feedback
+    end
+end
+
+local function getLetter(glyph)
+    local text = glyph.Text:gsub("^%s+", ""):gsub("%s+$", "")
+    return lowerToUpper[text] or text
+end
+
+local function fits(word)
+    local len = utf8.len(word)
+    if CONFIG.minLength and len < CONFIG.minLength then return false end
+    if CONFIG.maxLength and len > CONFIG.maxLength then return false end
+    return true
+end
+
+local function nextWord(letter)
+    local list = words[letter]
+    if not list then return nil end
+    local candidates = {}
+    for _, word in ipairs(list) do
+        if not used[word] and fits(word) then
+            table.insert(candidates, word)
+        end
+    end
+    if #candidates == 0 then return nil end
+    return candidates[math.random(#candidates)]
+end
+
+local function hasEnterAPI()
+    return type(keypress) == "function" and type(keyrelease) == "function"
+end
+
+local function pressEnter()
+    local ok1 = pcall(keypress, CONFIG.enterKey)
+    task.wait(0.03)
+    local ok2 = pcall(keyrelease, CONFIG.enterKey)
+    return ok1 and ok2
+end
+
+-- ============ ОСНОВНАЯ ЛОГИКА ============
+local function attempt()
+    if not running or not enabled then return end
+
+    local box, glyph = getParts()
+    if not box or UserInputService:GetFocusedTextBox() ~= box then
+        status.Text = "Жду твоего хода и фокуса поля."
+        return
+    end
+
+    if CONFIG.autoEnter and not hasEnterAPI() then
+        enabled = false
+        generation += 1
+        updateButtons()
+        status.Text = "Executor не поддерживает keypress/keyrelease."
+        return
+    end
+
+    local letter = getLetter(glyph)
+    local word = nextWord(letter)
+
+    if not word then
+        submitted = true
+        status.Text = "Нет слов на «" .. tostring(letter)
+            .. "».\nНажми «Сбросить слова» или жди новый раунд."
+        return
+    end
+
+    local secondByte = utf8.offset(word, 2)
+    if not secondByte then
+        submitted = true
+        status.Text = "Ошибка слова в словаре."
+        return
+    end
+
+    -- Вставляем слово (без первой буквы — она уже набрана)
+    box.Text = word:sub(secondByte)
+    lastWord = word
+    submitted = true
+    attemptCount += 1
+    status.Text = "Пробую: " .. word .. "\nОжидаю ответ игры."
+    renderDict(letter)
+
+    if not CONFIG.autoEnter then return end
+
+    local span = CONFIG.answerDelayMax - CONFIG.answerDelayMin
+    local delay = CONFIG.answerDelayMin
+    if span > 0 then delay = delay + math.random() * span end
+    task.wait(delay)
+
+    if not pressEnter() then
+        enabled = false
+        generation += 1
+        updateButtons()
+        status.Text = "Не удалось нажать или отпустить Enter."
+    end
+end
+
+local function containsIgnoreCase(haystack, needle)
+    return tostring(haystack):lower():find(tostring(needle):lower(), 1, true) ~= nil
+end
+
+local function matchesAny(text, patterns)
+    for _, p in ipairs(patterns) do
+        if containsIgnoreCase(text, p) then return true end
+    end
+    return false
+end
+
+local function resetUsed()
+    generation += 1
+    table.clear(used)
+    lastWord = nil
+    attemptCount = 0
+    roundRejected = 0
+end
+
+local function markUsed(word)
+    if word then used[word] = true end
+end
+
+local function bindFeedback(feedback)
+    if feedbackConnection then
+        feedbackConnection:Disconnect()
+        feedbackConnection = nil
+    end
+    if not feedback or not feedback:IsA("TextLabel") then return end
+
+    local lastText = ""
+    local function check()
+        local text = feedback.Visible and feedback.Text or ""
+        if text == lastText then return end
+        lastText = text
+        if text == "" then return end
+
+        if CONFIG.autoReset and enabled
+            and matchesAny(text, CONFIG.newRoundPatterns) then
+            resetUsed()
+            submitted = false
+            status.Text = "Новый раунд. Список слов сброшен."
+            renderDict(currentLetter)
+            return
+        end
+
+        if not enabled or not submitted then return end
+        if not matchesAny(text, CONFIG.rejectPatterns) then
+            -- Успех — помечаем слово использованным
+            markUsed(lastWord)
+            roundRejected = 0
+            renderDict(currentLetter)
+            return
+        end
+
+        -- Отклонено — возвращаем слово в пул
+        submitted = false
+        roundRejected += 1
+        if lastWord then used[lastWord] = nil end
+        local token = generation
+        status.Text = "Отклонено (" .. roundRejected .. "): "
+            .. tostring(lastWord) .. ". Пробую другое..."
+
+        task.delay(0.35, function()
+            if running and enabled and generation == token and not submitted then
+                attempt()
+            end
+        end)
+    end
+
+    feedbackConnection = feedback:GetPropertyChangedSignal("Visible"):Connect(check)
+    table.insert(connections, feedbackConnection)
+end
+
+local function turnOn()
+    if enabled or not running then return end
+    if CONFIG.autoEnter and not hasEnterAPI() then
+        status.Text = "Executor не поддерживает keypress/keyrelease."
+        return
+    end
+    generation += 1
+    enabled = true
+    submitted = false
+    previousFocus = false
+    updateButtons()
+    status.Text = "ВКЛ. Жду твоего хода."
+end
+
+local function turnOff()
+    generation += 1
+    enabled = false
+    submitted = false
+    updateButtons()
+    status.Text = "Бот выключен."
+end
+
+local function resetWords()
+    resetUsed()
+    renderDict(currentLetter)
+
+    local box = getParts()
+    if enabled and box and UserInputService:GetFocusedTextBox() == box then
+        submitted = false
+        local token = generation
+        status.Text = "Список сброшен. Пробую слово..."
+        task.delay(0.15, function()
+            if running and enabled and generation == token and not submitted then
+                attempt()
+            end
+        end)
+    else
+        submitted = false
+        status.Text = "Список слов сброшен. Жду следующий ход."
+    end
+end
+
+-- ============ ПОДКЛЮЧЕНИЕ КНОПОК ============
+connect(onButton.Activated, turnOn)
+connect(offButton.Activated, turnOff)
+connect(resetButton.Activated, resetWords)
+connect(minimize.Activated, function() setVisible(false) end)
+connect(reopen.Activated, function() setVisible(true) end)
+connect(dictMin.Activated, function() setDictVisible(false) end)
+connect(dictReopen.Activated, function() setDictVisible(true) end)
+connect(dictClose.Activated, function() setDictVisible(false) end)
+
+connect(UserInputService.InputBegan, function(input)
+    if UserInputService:GetFocusedTextBox() then return end
+    if input.KeyCode == CONFIG.toggleKey then
+        if enabled then turnOff() else turnOn() end
+    elseif input.KeyCode == CONFIG.minimizeKey then
+        setVisible(not main.Visible)
+    end
+end)
+
+-- перетаскивание главного окна
+local dragInput, dragStart, startPosition
+connect(header.InputBegan, function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dragInput = input
+        dragStart = input.Position
+        startPosition = main.Position
+    end
+end)
+connect(UserInputService.InputChanged, function(input)
+    if not dragInput then return end
+    local mouseDrag = dragInput.UserInputType == Enum.UserInputType.MouseButton1
+        and input.UserInputType == Enum.UserInputType.MouseMovement
+    if mouseDrag or input == dragInput then
+        local delta = input.Position - dragStart
+        main.Position = UDim2.new(
+            startPosition.X.Scale, startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale, startPosition.Y.Offset + delta.Y
+        )
+    end
+end)
+connect(UserInputService.InputEnded, function(input)
+    if input == dragInput then dragInput = nil end
+end)
+
+-- перетаскивание словаря
+local dictDragInput, dictDragStart, dictStartPosition
+connect(dictHeader.InputBegan, function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dictDragInput = input
+        dictDragStart = input.Position
+        dictStartPosition = dictPanel.Position
+    end
+end)
+connect(UserInputService.InputChanged, function(input)
+    if not dictDragInput then return end
+    local mouseDrag = dictDragInput.UserInputType == Enum.UserInputType.MouseButton1
+        and input.UserInputType == Enum.UserInputType.MouseMovement
+    if mouseDrag or input == dictDragInput then
+        local delta = input.Position - dictDragStart
+        dictPanel.Position = UDim2.new(
+            dictStartPosition.X.Scale, dictStartPosition.X.Offset + delta.X,
+            dictStartPosition.Y.Scale, dictStartPosition.Y.Offset + delta.Y
+        )
+    end
+end)
+connect(UserInputService.InputEnded, function(input)
+    if input == dictDragInput then dictDragInput = nil end
+end)
+
+local function stop()
+    if not running then return end
+    generation += 1
+    enabled = false
+    running = false
+    if type(keyrelease) == "function" then
+        pcall(keyrelease, CONFIG.enterKey)
+    end
+    for _, connection in ipairs(connections) do
+        connection:Disconnect()
+    end
+    gui:Destroy()
+end
+
+connect(close.Activated, stop)
+connect(stopEvent.Event, stop)
+
+updateButtons()
+
+-- ============ ЗАГРУЗКА СЛОВАРЯ ИЗ СЕТИ ============
+task.spawn(function()
+    if not CONFIG.remoteWords then
+        status.Text = "Использую встроенный словарь."
+        return
+    end
+    status.Text = "Загружаю словарь…"
+
+    local text = fetchText(CONFIG.wordsUrl)
+    if not text then
+        status.Text = "Не удалось скачать словарь. Использую встроенный."
+        return
+    end
+
+    local dict = parseDictionary(text)
+    if not dict or next(dict) == nil then
+        status.Text = "Словарь пуст. Использую встроенный."
+        return
+    end
+
+    words = dict
+    local total = 0
+    for _, list in pairs(dict) do total += #list end
+    status.Text = "Словарь загружен: " .. total .. " слов."
+    renderDict(currentLetter)
+end)
+
+-- ============ ГЛАВНЫЙ ЦИКЛ ============
+task.spawn(function()
+    local boundFeedback
+
+    while running do
+        local box, glyph, feedback = getParts()
+
+        if feedback ~= boundFeedback then
+            boundFeedback = feedback
+            bindFeedback(feedback)
+        end
+
+        local focused = box ~= nil
+            and UserInputService:GetFocusedTextBox() == box
+
+        if focused then
+            local letter = glyph and getLetter(glyph) or nil
+            if letter ~= currentLetter then
+                if CONFIG.resetOnLetterChange and letter ~= nil then
+                    resetUsed()
+                end
+                currentLetter = letter
+                renderDict(letter)
+            elseif not previousFocus then
+                renderDict(letter)
+            end
+        end
+
+        if enabled then
+            if focused and not previousFocus then
+                submitted = false
+                local token = generation
+                task.wait(0.15)
+                if running and enabled and generation == token and not submitted then
+                    attempt()
+                end
+            elseif not focused and previousFocus then
+                submitted = false
+                status.Text = "Жду следующего хода."
+            end
+        end
+
+        previousFocus = focused
+        task.wait(0.1)
+    end
+end)
+доработай этот скрипт
